@@ -33,6 +33,9 @@
             <InputText id="directory" class="flex-grow-1" placeholder="Backup directory..." v-model="backupLocation"
                 @change="directoryChanged" :disabled="isLoading" />
             <Button icon="pi pi-folder-open" text severity="secondary" @click="openDirectory" :disabled="isLoading" />
+            <Button icon="pi pi-download" text severity="secondary" @click="importProfiles" :disabled="isLoading || !settings || backupLocation !== settings.backupsDirectory"
+                v-tooltip.left="{ value: 'Import profiles found in the backup directory (scumbag.json)', showDelay: 500 }"
+                aria-label="Import profiles" />
         </div>
 
         <div class="flex align-items-center gap-2 mb-5">
@@ -62,7 +65,7 @@ import { ref } from "vue";
 import { useToast } from "primevue/usetoast";
 import { usePrimeVue } from "primevue/config";
 
-const emit = defineEmits(["shown", "hidden", "saved", "deleted"]);
+const emit = defineEmits(["shown", "hidden", "saved", "deleted", "imported"]);
 
 const toast = useToast();
 const primeVue = usePrimeVue();
@@ -232,8 +235,24 @@ async function save() {
         toast.add({ severity: 'success', summary: 'Success', detail: 'Settings saved successfully', group: 'tr', life: 3000 });
         shouldReset.value = false;
         dialogVisible.value = false;
+        emit("saved");
     } else {
-        toast.add({ severity: 'error', summary: 'Failed', detail: 'Failed to save settings', group: 'tr', life: 3000 });
+        toast.add({ severity: 'error', summary: 'Failed', detail: 'Failed to save settings (see logs.txt)', group: 'tr', life: 5000 });
+        emit("saved");
+    }
+}
+
+async function importProfiles() {
+    isLoading.value = true;
+    const importResult = await galdrInvoke("importProfiles");
+    isLoading.value = false;
+
+    const count = importResult ? importResult.count : 0;
+    if (count > 0) {
+        toast.add({ severity: 'success', summary: 'Imported', detail: count + ' profile(s) imported. They start disabled: restore, then enable.', group: 'tr', life: 6000 });
+        emit("imported");
+    } else {
+        toast.add({ severity: 'info', summary: 'Import', detail: 'No new profile found in the backup directory', group: 'tr', life: 4000 });
     }
 }
 </script>

@@ -22,7 +22,9 @@ internal sealed class LoggingService : IDisposable, ILoggingService
 
     public LoggingService()
     {
-        _logFileLocation = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Scum Bag", "logs.txt");
+        string dataDirectory = Config.ResolveDataDirectory();
+        Directory.CreateDirectory(dataDirectory);
+        _logFileLocation = Path.Combine(dataDirectory, "logs.txt");
         _logQueue = new();
         _logQueueTokenSource = new();
 
