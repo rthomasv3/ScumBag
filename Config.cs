@@ -28,7 +28,7 @@ internal sealed class Config : IConfig
     {
         _jsonSerializer = jsonSerializer;
         
-        _dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Scum Bag");
+        _dataDir = ResolveDataDirectory();
         _backupsDirectory = _dataDir;
         _savesPath = Path.Combine(_dataDir, "saves.json");
         _backupScreenshotName = "Scum_Bag_Screenshot.jpg";
@@ -85,6 +85,19 @@ internal sealed class Config : IConfig
     #endregion
 
     #region Public Methods
+
+    /// <summary>
+    /// %APPDATA%\Scum Bag by default. The SCUMBAG_DATA_DIR environment variable points the
+    /// app at another folder (used for testing without touching the real profiles).
+    /// </summary>
+    public static string ResolveDataDirectory()
+    {
+        string overrideDir = Environment.GetEnvironmentVariable("SCUMBAG_DATA_DIR");
+
+        return String.IsNullOrWhiteSpace(overrideDir)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Scum Bag")
+            : Path.GetFullPath(overrideDir);
+    }
 
     public Settings GetSettings()
     {

@@ -43,7 +43,7 @@
     <Toast position="top-right" group="tr" />
     <ConfirmDialog></ConfirmDialog>
 
-    <SettingsDialog ref="settingsDialog" />
+    <SettingsDialog ref="settingsDialog" @saved="getSaves" @imported="getSaves" />
 </template>
 
 <script setup>

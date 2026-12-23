@@ -21,14 +21,15 @@ internal sealed class BackupService
     private readonly Dictionary<Guid, Timer> _backupTimers = new();
     private readonly Dictionary<Guid, ElapsedEventHandler> _backupTimerEvents = new();
     private readonly IGaldrJsonSerializer _jsonSerializer;
+    private readonly ProfileStore _profileStore;
 
     #endregion
 
     #region Constructor
 
-    public BackupService(IConfig config, EventService eventService, ILoggingService loggingService, 
-        FileService fileService, ScreenshotService screenshotService, 
-        IGaldrJsonSerializer jsonSerializer)
+    public BackupService(IConfig config, EventService eventService, ILoggingService loggingService,
+        FileService fileService, ScreenshotService screenshotService,
+        IGaldrJsonSerializer jsonSerializer, ProfileStore profileStore)
     {
         _config = config;
         _eventService = eventService;
@@ -36,6 +37,7 @@ internal sealed class BackupService
         _fileService = fileService;
         _screenshotService = screenshotService;
         _jsonSerializer = jsonSerializer;
+        _profileStore = profileStore;
 
         Initialize();
     }
@@ -71,6 +73,15 @@ internal sealed class BackupService
     public bool CreateManualBackup(Guid id)
     {
         return CreateBackup(id);
+    }
+
+    /// <summary>
+    /// Backs up the current save (if it changed) before a restore overwrites it.
+    /// No pruning, so the backup being restored can never be deleted by this call.
+    /// </summary>
+    public bool CreateSafetyBackup(Guid id)
+    {
+        return CreateBackup(id, prune: false);
     }
 
     #endregion
@@ -150,7 +161,7 @@ internal sealed class BackupService
     {
         try
         {
-            string parentDirectory = Path.Combine(_config.BackupsDirectory, saveGame.Id.ToString());
+            string parentDirectory = _profileStore.GetBackupLocation(saveGame);
 
             if (!Directory.Exists(parentDirectory))
             {
@@ -158,7 +169,13 @@ internal sealed class BackupService
             }
 
             string backupPath = Path.Combine(parentDirectory, DateTime.Now.Ticks.ToString());
-            
+
+            if (!Directory.Exists(saveGame.SaveLocation) && !File.Exists(saveGame.SaveLocation))
+            {
+                // Nothing to back up yet (for example a profile imported on a new PC).
+                return;
+            }
+
             if (Directory.Exists(saveGame.SaveLocation))
             {
                 _fileService.CopyDirectory(saveGame.SaveLocation, backupPath);
@@ -185,7 +202,7 @@ internal sealed class BackupService
         }
     }
 
-    private bool CreateBackup(Guid id)
+    private bool CreateBackup(Guid id, bool prune = true)
     {
         bool backedUp = false;
 
@@ -193,19 +210,23 @@ internal sealed class BackupService
         {
             SaveGame saveGame = GetSaveGame(id);
 
-            if (saveGame != null)
+            if (saveGame != null &&
+                (Directory.Exists(saveGame.SaveLocation) || File.Exists(saveGame.SaveLocation)))
             {
-                string parentDirectory = Path.Combine(_config.BackupsDirectory, saveGame.Id.ToString());
+                string parentDirectory = _profileStore.GetBackupLocation(saveGame);
 
                 if (!Directory.Exists(parentDirectory))
                 {
                     Directory.CreateDirectory(parentDirectory);
                 }
-                
+
                 DirectoryInfo parentDir = new(parentDirectory);
                 DirectoryInfo newestDir = null;
                 long newestDirTime = 0;
-                DirectoryInfo[] dirs = parentDir.GetDirectories();
+                // Only folders named with ticks are backups; anything else in the folder is ignored.
+                DirectoryInfo[] dirs = parentDir.GetDirectories()
+                    .Where(x => Int64.TryParse(x.Name, out _))
+                    .ToArray();
 
                 // find the latest backup
                 foreach (DirectoryInfo dir in dirs)
@@ -220,18 +241,23 @@ internal sealed class BackupService
                     }
                 }
 
-                string lastBackupPath = newestDir.FullName;
-                string lastBackupLocation = lastBackupPath;
+                bool hasChanges = true;
 
-                if (File.Exists(saveGame.SaveLocation))
+                if (newestDir != null)
                 {
-                    FileInfo fileInfo = new(saveGame.SaveLocation);
-                    lastBackupLocation = Path.Combine(lastBackupPath, fileInfo.Name);
+                    string lastBackupLocation = newestDir.FullName;
+
+                    if (File.Exists(saveGame.SaveLocation))
+                    {
+                        FileInfo fileInfo = new(saveGame.SaveLocation);
+                        lastBackupLocation = Path.Combine(newestDir.FullName, fileInfo.Name);
+                    }
+
+                    hasChanges = _fileService.HasChanges(lastBackupLocation, saveGame.SaveLocation);
                 }
 
-                if (Directory.Exists(lastBackupPath))
                 {
-                    if (_fileService.HasChanges(lastBackupLocation, saveGame.SaveLocation))
+                    if (hasChanges)
                     {
                         string backupPath = Path.Combine(parentDirectory, DateTime.Now.Ticks.ToString());
 
@@ -253,14 +279,21 @@ internal sealed class BackupService
                             File.WriteAllBytes(newScreenshotPath, screenshotData);
                         }
 
-                        // actual count is dirs length + 1 because a new backup was just made,
-                        // and don't count any favorites toward the max backups
-                        int totalBackups = dirs.Length + 1 - saveGame.BackupMetadata?.Where(x => x.Value.IsFavorite)?.Count() ?? 0;
-
-                        while (totalBackups > saveGame.MaxBackups)
+                        if (prune)
                         {
-                            DeleteOldestBackup(saveGame);
-                            totalBackups--;
+                            // actual count is dirs length + 1 because a new backup was just made,
+                            // and don't count any favorites toward the max backups
+                            int totalBackups = dirs.Count(x => !IsFavorite(saveGame, x)) + 1;
+
+                            while (totalBackups > saveGame.MaxBackups)
+                            {
+                                if (!DeleteOldestBackup(saveGame, parentDirectory, backupPath))
+                                {
+                                    break;
+                                }
+
+                                totalBackups--;
+                            }
                         }
 
                         backedUp = true;
@@ -277,24 +310,25 @@ internal sealed class BackupService
         return backedUp;
     }
 
-    private void DeleteOldestBackup(SaveGame saveGame)
+    private bool DeleteOldestBackup(SaveGame saveGame, string parentDirectoryPath, string newestBackupPath)
     {
+        bool deleted = false;
+
         try
         {
             long oldestDirTime = 0;
             DirectoryInfo oldestDir = null;
-            DirectoryInfo parentDirectory = new(Path.Combine(_config.BackupsDirectory, saveGame.Id.ToString()));
+            DirectoryInfo parentDirectory = new(parentDirectoryPath);
 
             foreach (DirectoryInfo dir in parentDirectory.GetDirectories())
             {
-                bool isFavorite = false;
-
-                if (saveGame.BackupMetadata?.TryGetValue(dir.FullName, out BackupMetadata backupMetadata) == true)
+                // never delete the backup that was just made
+                if (String.Equals(dir.FullName.TrimEnd('\\'), newestBackupPath.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
                 {
-                    isFavorite = backupMetadata.IsFavorite;
+                    continue;
                 }
 
-                if (!isFavorite)
+                if (!IsFavorite(saveGame, dir))
                 {
                     if (Int64.TryParse(dir.Name, out long dirTime))
                     {
@@ -307,12 +341,38 @@ internal sealed class BackupService
                 }
             }
 
-            oldestDir?.Delete(true);
+            if (oldestDir != null)
+            {
+                oldestDir.Delete(true);
+                deleted = true;
+            }
         }
         catch (Exception e)
         {
             _loggingService.LogError($"{nameof(BackupService)}>{nameof(DeleteOldestBackup)} - {e}");
         }
+
+        return deleted;
+    }
+
+    /// <summary>
+    /// Favorites are matched by backup folder name, so they survive a move of the backups folder.
+    /// </summary>
+    private static bool IsFavorite(SaveGame saveGame, DirectoryInfo dir)
+    {
+        if (saveGame.BackupMetadata == null)
+        {
+            return false;
+        }
+
+        if (saveGame.BackupMetadata.TryGetValue(dir.FullName, out BackupMetadata exact))
+        {
+            return exact.IsFavorite;
+        }
+
+        return saveGame.BackupMetadata.Any(x =>
+            x.Value.IsFavorite &&
+            String.Equals(Path.GetFileName(x.Key.TrimEnd('\\', '/')), dir.Name, StringComparison.OrdinalIgnoreCase));
     }
 
     private List<SaveGame> GetSaveGames()

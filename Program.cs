@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using Galdr.Native;
 using Scum_Bag.DataAccess.Data;
 using Scum_Bag.Models;
@@ -11,19 +12,42 @@ namespace Scum_Bag;
 
 internal class Program
 {
+    private const string WindowTitle = "Scum Bag - Save Manager";
+
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
+        bool startMinimized = Array.Exists(args, x =>
+            string.Equals(x, "--minimized", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(x, "--tray", StringComparison.OrdinalIgnoreCase));
+
+        // Only one instance per data directory: two instances would run every backup twice.
+        byte[] dataDirHash = System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(Config.ResolveDataDirectory().ToLowerInvariant()));
+        string mutexName = $"Local\\ScumBag-{Convert.ToHexString(dataDirHash, 0, 8)}";
+        using Mutex instanceMutex = new(true, mutexName, out bool isFirstInstance);
+
+        if (!isFirstInstance)
+        {
+            if (OperatingSystem.IsWindows() && !startMinimized)
+            {
+                WindowsTray.ShowExistingInstance(WindowTitle);
+            }
+
+            return;
+        }
+
         using LoggingService loggingService = new();
 
         try
         {
             GaldrBuilder builder = new GaldrBuilder()
-                .SetTitle("Scum Bag - Save Manager")
+                .SetTitle(WindowTitle)
                 .SetSize(1100, 775)
                 .SetMinSize(800, 600)
                 .AddSingleton<ILoggingService>(loggingService)
                 .AddSingleton<IConfig, Config>()
+                .AddSingleton<ProfileStore>()
                 .AddSingleton<BackupService>()
                 .AddSingleton<GameService>()
                 .AddSingleton<SaveService>()
@@ -46,9 +70,39 @@ internal class Program
             AddDialogCommands(builder);
             AddSettingsCommands(builder);
 
-            using Galdr.Native.Galdr galdr = builder
-                .Build()
-                .Run();
+            using Galdr.Native.Galdr galdr = builder.Build();
+            WindowsTray tray = null;
+
+            if (OperatingSystem.IsWindows())
+            {
+                try
+                {
+                    tray = new WindowsTray(galdr.GetWindow());
+
+                    if (startMinimized)
+                    {
+                        tray.HideToTray();
+                        galdr.Dispatch(tray.HideToTray);
+                    }
+                }
+                catch (Exception e)
+                {
+                    loggingService.LogError($"{nameof(Program)}>{nameof(Main)} - tray icon unavailable - {e}");
+                    tray = null;
+                }
+            }
+
+            try
+            {
+                galdr.Run();
+            }
+            finally
+            {
+                if (OperatingSystem.IsWindows())
+                {
+                    tray?.Dispose();
+                }
+            }
         }
         catch (Exception e)
         {
@@ -227,6 +281,16 @@ internal class Program
             return new SaveSettingsResult()
             {
                 Saved = saved
+            };
+        });
+
+        builder.AddFunction("importProfiles", (SaveService saveService) =>
+        {
+            int count = saveService.ImportProfiles();
+
+            return new ImportProfilesResult()
+            {
+                Count = count
             };
         });
     }

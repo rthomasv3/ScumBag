@@ -26,6 +26,7 @@ internal sealed class ScreenshotService
     private readonly ILoggingService _loggingService;
     private readonly IShutterService _shutterService;
     private readonly IGaldrJsonSerializer _jsonSerializer;
+    private readonly ProfileStore _profileStore;
     private readonly ConcurrentDictionary<string, WatchLocation> _watchers;
     private bool _flameshotSetup;
     private readonly bool _isInFlatpak;
@@ -37,13 +38,14 @@ internal sealed class ScreenshotService
     #region Constructor
 
     public ScreenshotService(IConfig config, GameService gameService, ILoggingService loggingService,
-        IShutterService shutterService, IGaldrJsonSerializer jsonSerializer)
+        IShutterService shutterService, IGaldrJsonSerializer jsonSerializer, ProfileStore profileStore)
     {
         _config = config;
         _gameService = gameService;
         _loggingService = loggingService;
         _shutterService = shutterService;
         _jsonSerializer = jsonSerializer;
+        _profileStore = profileStore;
         _watchers = new ConcurrentDictionary<string, WatchLocation>();
 
         _isInFlatpak = File.Exists("/.flatpak-info");
@@ -120,7 +122,7 @@ internal sealed class ScreenshotService
             {
                 try
                 {
-                    string saveDirectory = Path.Combine(_config.BackupsDirectory, watchLocation.SaveGameId.ToString());
+                    string saveDirectory = _profileStore.GetBackupLocation(watchLocation.SaveGameId);
                     string savePath = Path.Combine(saveDirectory, _config.LatestScreenshotName);
 
                     if (File.Exists(savePath))
@@ -200,7 +202,7 @@ internal sealed class ScreenshotService
                     // Dispose existing timer to cancel any pending screenshot
                     watchLocation.DebounceTimer?.Dispose();
 
-                    string saveDirectory = Path.Combine(_config.BackupsDirectory, watchLocation.SaveGameId.ToString());
+                    string saveDirectory = _profileStore.GetBackupLocation(watchLocation.SaveGameId);
                     string gameDirectory = watchLocation.GameDirectory;
 
                     // Debounce screenshot

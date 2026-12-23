@@ -67,16 +67,24 @@ internal sealed class SettingsService
 
             try
             {
-                if (_config.BackupsDirectory != settings.BackupsDirectory)
+                bool directoryChanged = _config.BackupsDirectory != settings.BackupsDirectory;
+
+                if (directoryChanged)
                 {
-                    saved = UpdateBackupsDirectory(_config.BackupsDirectory, settings.BackupsDirectory);
-                    notifyLocationChanged = saved;
+                    // Each profile goes to <new directory>\<Name>\_multisave. A profile that fails
+                    // to move keeps its old (absolute) location, so nothing is lost either way.
+                    saved = _saveService.MoveProfilesTo(settings.BackupsDirectory);
+                    notifyLocationChanged = true;
                 }
 
-                if (saved)
                 {
                     _config.SaveSettings(settings);
-                    _saveService.UpdateSavesBackupLocation();
+
+                    if (directoryChanged)
+                    {
+                        int imported = _saveService.ImportProfiles();
+                        _loggingService.LogInfo($"{nameof(SettingsService)}>{nameof(SaveSettings)} - {imported} profile(s) imported from {settings.BackupsDirectory}");
+                    }
 
                     if (_config.SteamExePath != settings.SteamExePath)
                     {
@@ -102,46 +110,6 @@ internal sealed class SettingsService
 
     #region Private Methods
     
-    private bool UpdateBackupsDirectory(string oldDirectory, string newDirectory)
-    {
-        bool backupsMoved = false;
-
-        if (!String.IsNullOrEmpty(newDirectory))
-        {
-            if (!Directory.Exists(newDirectory))
-            {
-                Directory.CreateDirectory(newDirectory);
-            }
-
-            backupsMoved = true;
-            DirectoryInfo oldDirectoryInfo = new DirectoryInfo(oldDirectory);
-            DirectoryInfo[] oldDirectories = oldDirectoryInfo.GetDirectories();
-
-            foreach (DirectoryInfo directory in oldDirectories)
-            {
-                string newDirectoryPath = Path.Combine(newDirectory, directory.Name);
-                _fileService.CopyDirectory(directory.FullName, Path.Combine(newDirectory, directory.Name), true, true);
-
-                if (VerifyContent(directory.FullName, newDirectoryPath))
-                {
-                    Directory.Delete(directory.FullName, true);
-                    backupsMoved &= true;
-                }
-                else
-                {
-                    backupsMoved = false;
-                }
-            }
-        }
-
-        return backupsMoved;
-    }
-
-    private bool VerifyContent(string oldDirectory, string newDirectory)
-    {
-        return _fileService.GetHash(oldDirectory) == _fileService.GetHash(newDirectory);
-    }
-
     private bool GetSupportsScreenCast()
     {
         return _shutterService.GetCapabilities().SupportsScreenCast;
